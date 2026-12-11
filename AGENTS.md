@@ -101,11 +101,13 @@ README 「AI 와 일한 방법」 절과 `docs/prompts/`(프롬프트 로그 : �
 
 - 2026-11-13 소개 페이지 `/intro` (로그인 없이 보는 공개 경로, `src/features/landing/`). 첫 화면 배경에 로그가 흐르고, 실시간 콘솔에서 요청 점이 Service map 간선을 따라 흐르다 결제 장애 → FIRING → Slack → RESOLVED 를 16초마다 돈다. 동작 방식 · 화면 미리보기 · 경보 단계 · Watchdog(평소 / 수집이 멈췄을 때) 순서. 실제 API 는 부르지 않는다(로그인 전). 색은 이 페이지 안에서만 의미 색 토큰을 어두운 값으로 다시 정해 전체를 어둡게 했다(앱 화면 영향 없음). 로그인 화면에 「서비스 소개 보기」 링크. `/` 는 그대로 Service map 으로 간다. 첫 화면 번들 +51 B (랜딩은 따로 내려받는 조각)
 - 2026-11-14 트레이스 상세 연결 로그 e2e (seed 데이터). 「로그 검색에서 열기」가 루트 서비스로 고정돼 3건 중 1건만 보이던 것을 서비스 전체로 열게 고쳤다 (`#110`). 서비스 키를 빼기만 하면 `parseFilters` 가 지금 고른 서비스를 유지하므로 빈 `service=` 로 전체를 적는다
+- 2026-12-12 Vercel 배포 (`#112`) : GitHub 연동, Production 브랜치 `develop` → https://monimo-web.vercel.app . 환경변수 `VITE_API_BASE=/api/v1` · `VITE_API_MOCK=false`. `vercel.json` 이 `/api/*` 를 api-server 공개 주소로 rewrite 한다 : api-server 에 CORS 가 없고 로그인이 쿠키라 화면과 API 가 같은 주소로 보여야 해서다. 나머지 경로는 `index.html` 로 보내 깊은 경로 새로고침 404 를 막는다
 
 ## 6. 지금 막혀 있는 것
 
 | 무엇 | 누가 풀어야 하나 | 안 풀면 |
 |---|---|---|
+| `vercel.json` 의 api-server 주소가 **임시 터널**(EKS port-forward + cloudflared quick tunnel, 승조 맥)이다 | 배포 (승조) : Traefik + NLB 로 정식 문을 열면 이 줄을 바꾼다 | 승조 맥 · 터널이 꺼지면 화면의 API · 로그인이 전부 실패한다. 터널을 다시 켜면 주소가 바뀌어 이 줄을 다시 고쳐야 한다 |
 | 명세 빈칸 19곳을 프론트가 정해 둔 것 | 각 파트 (#60 의 "누가" 칸) | 백엔드 구현이 다르면 그 화면이 깨진다. 댓글로 알려 달라고 해 뒀다 |
 | 배포 결과물에 `mockServiceWorker.js` 가 들어간다 · CSP 없음 | web (#63) | 개발용 파일이 운영에 나간다 |
 | 상단바 사용자 지정 범위에 7일 상한이 없다 (명세 §0 은 넘으면 422) | web (#62) | 긴 범위를 고르면 화면이 오류로 비어 보인다 |
