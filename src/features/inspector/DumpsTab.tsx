@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { ApiError, getThreadDump, listAgents, listThreadDumps, type ThreadDumpMeta } from '@/api'
+import { ApiError, getAlertEvent, getThreadDump, listAgents, listThreadDumps, type ThreadDumpMeta } from '@/api'
+import { Link } from 'react-router'
 import { useAuth } from '@/auth'
 import {
   Badge,
@@ -48,6 +49,16 @@ const LIMIT = 30
 
 const threadTone = (s: string): Tone => (s === 'RUNNABLE' ? 'ok' : s === 'BLOCKED' ? 'crit' : s === 'TIMED_WAITING' ? 'warn' : 'muted')
 const stamp = (iso: string) => `${new Date(iso).toLocaleDateString('sv-SE')} ${formatTime(iso).slice(0, 8)}`
+
+/** 자동 덤프를 부른 경보 지표 → 목록 · 머리에 쓰는 이름. 모르는 값은 그대로 */
+const ALERT_KIND: Record<string, string> = { CPU: 'CPU 경보', HEAP: '힙 경보', GC_TIME: 'GC 경보' }
+/** 경보 관측값 · 기준의 단위와 비교 기호. 자동 덤프를 부르는 지표 셋만 */
+const ALERT_UNIT: Record<string, string> = { CPU: '%', HEAP: '%', GC_TIME: 'ms' }
+const OPERATOR: Record<string, string> = { GT: '>', GTE: '≥', LT: '<', LTE: '≤' }
+const num = (v: number | null) => (v == null ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: 1 }))
+
+/** 목록에서 「누가 떴나」 자리 — 자동 덤프는 부른 경보 지표, 사람이 뜬 덤프는 메일 */
+const requester = (d: Pick<ThreadDumpMeta, 'requested_by' | 'alert_kind'>) => (d.alert_kind ? (ALERT_KIND[d.alert_kind] ?? d.alert_kind) : d.requested_by)
 
 /** 묶음 크기 한 줄 — 「3장 · 3초」, 덜 온 묶음은 「3장 중 2장」, 묶음 이전 덤프는 「1장」 */
 function batchLabel(d: Pick<ThreadDumpMeta, 'requested_count' | 'dump_count' | 'interval_ms'>): string {
@@ -150,7 +161,7 @@ export function DumpsTab({ dumpId, view, onView, dumpAgent, period, sort, onOpen
                     <span className="text-mono-12-strong">{stamp(d.requested_at)}</span>
                     <span className="text-mono-11">{d.agent_key}</span>
                     <span className="text-caption-12 in-muted">
-                      {d.requested_by} · <span className={d.dump_count < d.requested_count ? 'in-warn' : undefined}>{batchLabel(d)}</span>
+                      {requester(d)} · <span className={d.dump_count < d.requested_count ? 'in-warn' : undefined}>{batchLabel(d)}</span>
                     </span>
                   </span>
                   <span className="text-section-15 in-mono" title="thread_count">{d.thread_count}</span>
@@ -279,6 +290,7 @@ function DumpViewer({ dumpId, view, onView, agents, sort, onSort, onRequest }: V
             </div>
           ))}
         </dl>
+        {d.alert_event_uuid ? <AlertLine uuid={d.alert_event_uuid} kind={d.alert_kind} /> : null}
         {views.length > 1 ? (
           views.length <= 5 ? (
             <Segmented aria-label="묶음에서 볼 장" value={String(sheet.seq)} onChange={onView} options={views} />
@@ -295,6 +307,40 @@ function DumpViewer({ dumpId, view, onView, agents, sort, onSort, onRequest }: V
       </Card>
       <Threads key={sheet.seq} dump={sheet} facts={facts} sort={sort} onSort={onSort} />
     </>
+  )
+}
+
+/**
+ * 자동 덤프를 부른 경보 한 줄 — 규칙 이름 · 관측값과 기준 · 열린 시각 · 지금 상태, 그리고 경보 화면으로 가는 링크.
+ * 경보 내용은 덤프에 복사해 두지 않고 사건 번호로 경보 API 에서 읽는다(주인은 알림 파트). 그래서 해소되면 해소로 보인다
+ */
+function AlertLine({ uuid, kind }: { uuid: string; kind: string | null }) {
+  const q = useQuery({ queryKey: ['alert-event', uuid], queryFn: ({ signal }) => getAlertEvent(uuid, signal) })
+  const e = q.data
+  const unit = ALERT_UNIT[e?.metric_kind ?? kind ?? ''] ?? ''
+  return (
+    <div className="in-dump-alert">
+      <span className="text-caption-12-medium in-muted">경보로 뜬 덤프</span>
+      {e ? (
+        <>
+          <span className="text-body-13-strong">{e.rule_name}</span>
+          <span className="text-mono-12">
+            관측 {num(e.observed_value)}
+            {unit} {OPERATOR[e.operator] ?? e.operator} 기준 {num(e.threshold)}
+            {unit}
+          </span>
+          <span className="text-caption-12 in-muted">{stamp(e.fired_at)} 열림</span>
+          <Badge tone={e.state === 'FIRING' ? 'crit' : 'muted'}>{e.state === 'FIRING' ? '진행 중' : '해소'}</Badge>
+          <Link className="in-link text-caption-12-medium" to={`/alerts?event=${encodeURIComponent(uuid)}&state=${e.state}`}>
+            경보 보기 →
+          </Link>
+        </>
+      ) : (
+        <span className="text-caption-12 in-muted" role={q.isError ? 'alert' : 'status'}>
+          {q.isError ? `${ALERT_KIND[kind ?? ''] ?? '경보'} 기록을 찾을 수 없습니다 (${shortId(uuid)})` : '경보를 불러오는 중…'}
+        </span>
+      )}
+    </div>
   )
 }
 
