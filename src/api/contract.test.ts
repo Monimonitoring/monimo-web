@@ -249,7 +249,7 @@ describe('Inspector · 스레드 덤프', () => {
     expect(missing(names[0], ['metric_name', 'attribute_keys'])).toEqual([])
   })
 
-  const BATCH = ['batch_uuid', 'dump_uuid', 'agent_key', 'service_name', 'requested_by', 'requested_at', 'requested_count', 'interval_ms', 'dump_count', 'thread_count']
+  const BATCH = ['batch_uuid', 'dump_uuid', 'agent_key', 'service_name', 'requested_by', 'requested_at', 'requested_count', 'interval_ms', 'dump_count', 'thread_count', 'alert_event_uuid', 'alert_kind']
 
   it('스레드 덤프 묶음 요청 · 목록 · 본문', async () => {
     const a = (await listAgents({ serviceName: SERVICE })).items.find((x) => x.agent_key.endsWith('x2k8q'))!

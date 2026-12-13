@@ -113,9 +113,11 @@ function render(t: T, i: number, cpuMs: number, frames: string[], r: () => numbe
 }
 
 type Shape = { blocked: number; spin: boolean; requested: number; got: number; intervalMs: number }
+/** 자동 덤프를 부른 경보 [사건 uuid, 지표]. 가짜 경보(mocks/alerts.ts)의 사건과 같은 파드 · 시각으로 맞춘다 */
+type Alert = [eventUuid: string, kind: string] | null
 
 /** 묶음 하나. 스레드는 한 번만 만들고 장마다 cpu= 를 간격만큼 늘린다 (seq 1 은 요청 시각) */
-function build(meta: Omit<ThreadDumpMeta, 'requested_count' | 'interval_ms' | 'dump_count'>, agentUuid: string | null, shape: Shape): ThreadDump {
+function build(meta: Omit<ThreadDumpMeta, 'requested_count' | 'interval_ms' | 'dump_count' | 'alert_event_uuid' | 'alert_kind'>, agentUuid: string | null, shape: Shape, alert: Alert = null): ThreadDump {
   const r = seeded(meta.batch_uuid)
   const ts = threads(meta.service_name, meta.thread_count, shape.blocked, shape.spin, r)
   const base = ts.map(() => r() * 900)
@@ -127,20 +129,33 @@ function build(meta: Omit<ThreadDumpMeta, 'requested_count' | 'interval_ms' | 'd
     // 둘째 장부터는 묶음 uuid 앞 24자 + 장 번호. 끝자리만 바꾸면 다른 묶음의 uuid 와 겹친다(씨앗 묶음 uuid 가 …0001 · …0002 로 이어져서)
     return { dump_uuid: k === 0 ? meta.dump_uuid : `${meta.batch_uuid.slice(0, 24)}5eed${String(k + 1).padStart(8, '0')}`, seq: k + 1, taken_at: at.toISOString(), thread_count: ts.length, dump: head + body }
   })
-  return { ...meta, agent_uuid: agentUuid, requested_count: shape.requested, interval_ms: shape.intervalMs, dump_count: dumps.length, dump: dumps[0].dump, dumps }
+  return {
+    ...meta,
+    agent_uuid: agentUuid,
+    requested_count: shape.requested,
+    interval_ms: shape.intervalMs,
+    dump_count: dumps.length,
+    dump: dumps[0].dump,
+    dumps,
+    alert_event_uuid: alert?.[0] ?? null,
+    alert_kind: alert?.[1] ?? null,
+  }
 }
 
 const USERS_BY_SEED = ['seungjo@monimo.io', 'jihoon@monimo.io', 'onduty@monimo.io', 'detector']
 
-/** 이미 찍어 둔 묶음 7건. 시각은 지금 기준 몇 시간 전. 뒤의 셋은 묶음 이전에 뜬 1장짜리, payment 는 3장 중 2장만 온 묶음 */
-const SEEDS: [agentKey: string, hoursAgo: number, count: number, blocked: number, user: number, spin: boolean, requested: number, got: number][] = [
-  ['shop-order-7d9f4-x2k8q', 0.9, 142, 4, 0, true, 3, 3],
-  ['shop-order-7d9f4-m6p1v', 1.1, 137, 0, 3, false, 3, 3],
-  ['shop-payment-7d9f4-x2k8q', 3.4, 96, 2, 1, false, 3, 2],
-  ['shop-order-7d9f4-x2k8q', 5.7, 128, 0, 3, true, 3, 3],
-  ['shop-gateway-7d9f4-x2k8q', 16.6, 211, 0, 2, false, 1, 1],
-  ['shop-inventory-7d9f4-x2k8q', 22.2, 84, 1, 1, false, 1, 1],
-  ['shop-order-6c81b-h5r3n', 28.8, 119, 3, 0, false, 1, 1],
+/**
+ * 이미 찍어 둔 묶음 7건. 시각은 지금 기준 몇 시간 전. 뒤의 셋은 묶음 이전에 뜬 1장짜리, payment 는 3장 중 2장만 온 묶음.
+ * detector 둘은 가짜 경보 사건(HEAP 6분 전 · GC_TIME 114분 전)이 부른 자동 덤프다
+ */
+const SEEDS: [agentKey: string, hoursAgo: number, count: number, blocked: number, user: number, spin: boolean, requested: number, got: number, alert: Alert][] = [
+  ['shop-inventory-7d9f4-x2k8q', 0.1, 92, 0, 3, false, 3, 3, ['7c1e0a52-0001-4a00-9000-000000000003', 'HEAP']],
+  ['shop-order-7d9f4-x2k8q', 0.9, 142, 4, 0, true, 3, 3, null],
+  ['shop-payment-7d9f4-x2k8q', 3.4, 96, 2, 1, false, 3, 2, null],
+  ['shop-order-7d9f4-q4t0b', 1.9, 128, 0, 3, true, 3, 3, ['7c1e0a52-0001-4a00-9000-000000000006', 'GC_TIME']],
+  ['shop-gateway-7d9f4-x2k8q', 16.6, 211, 0, 2, false, 1, 1, null],
+  ['shop-inventory-7d9f4-x2k8q', 22.2, 84, 1, 1, false, 1, 1, null],
+  ['shop-order-6c81b-h5r3n', 28.8, 119, 3, 0, false, 1, 1, null],
 ]
 
 const DUMPS: ThreadDump[] = []
@@ -150,7 +165,7 @@ let seededAt = 0
 function all(): ThreadDump[] {
   if (!seededAt) {
     seededAt = Date.now()
-    SEEDS.forEach(([agentKey, hoursAgo, count, blocked, user, spin, requested, got], i) => {
+    SEEDS.forEach(([agentKey, hoursAgo, count, blocked, user, spin, requested, got, alert], i) => {
       const a = AGENTS.find((x) => x.agent_key === agentKey)!
       const id = `7c41a8e2-0000-4c00-9000-0000000000${String(i + 1).padStart(2, '0')}`
       DUMPS.push(
@@ -166,6 +181,7 @@ function all(): ThreadDump[] {
           },
           a.agent_uuid,
           { blocked, spin, requested, got, intervalMs: requested > 1 ? 3000 : 0 },
+          alert,
         ),
       )
     })

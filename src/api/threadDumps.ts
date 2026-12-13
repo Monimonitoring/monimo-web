@@ -18,6 +18,10 @@ export type ThreadDumpMeta = {
   interval_ms: number
   dump_count: number
   thread_count: number
+  /** 자동 덤프를 부른 경보 사건. 경보 내용은 getAlertEvent 로 읽는다. 사람이 뜬 덤프는 null */
+  alert_event_uuid: string | null
+  /** 그 경보의 지표 (CPU · HEAP · GC_TIME). 사람이 뜬 덤프는 null */
+  alert_kind: string | null
 }
 
 /** 묶음의 한 장. taken_at 은 Extension 이 실제로 뜬 시각 */

@@ -109,6 +109,7 @@
 .in-dump-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .in-dump-head { display: flex; flex-direction: column; gap: var(--space-3); }
 .in-dump-head__top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.in-dump-alert { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .in-dump-head__actions { display: flex; gap: var(--space-2); margin-left: auto; }
 .in-dump-states { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .in-dump-states__chips { display: flex; flex-wrap: wrap; gap: 6px; }
