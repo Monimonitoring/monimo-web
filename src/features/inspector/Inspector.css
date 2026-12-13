@@ -82,8 +82,6 @@
 .in-modal-footer { display: flex; justify-content: flex-end; gap: var(--space-2); width: 100%; }
 .in-dump-form { display: flex; flex-direction: column; gap: var(--space-4); }
 .in-dump-form p { margin: 0; }
-.in-dump-form__timeout { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
-.in-dump-form__timeout .ds-select { width: 180px; }
 .in-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-4); }
 .in-step { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: var(--space-3); align-items: start; }
 .in-step__mark { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-full); background: var(--color-bg-canvas); border: 1px solid var(--color-border-default); color: var(--color-status-ok-text); }

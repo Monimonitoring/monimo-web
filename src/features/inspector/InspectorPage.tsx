@@ -49,6 +49,8 @@ export function InspectorPage() {
       {p.tab === 'dumps' ? (
         <DumpsTab
           dumpId={p.dumpId}
+          view={p.dumpView}
+          onView={p.setDumpView}
           dumpAgent={p.dumpAgent}
           period={p.period}
           sort={p.dumpSort}

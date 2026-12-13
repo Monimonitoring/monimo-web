@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blockedSummary, groupByStack, lockOwners, parseDeadlocks, parseDump, sortThreads, stateCounts } from './dumpParse'
+import { batchFacts, blockedSummary, groupByStack, lockOwners, parseDeadlocks, parseDump, sortThreads, stateCounts } from './dumpParse'
 
 // jstack 이 실제로 찍는 모양을 줄였다. 스레드 사이는 빈 줄, 프레임은 탭으로 들여쓴다. 첫 스레드만 cpu= 가 있다 (JDK 11+ · agent-extension)
 const DUMP = [
@@ -69,6 +69,10 @@ describe('스레드 덤프 읽기', () => {
   it('BLOCKED 가 없으면 요약이 없다', () => {
     const calm = parseDump(DUMP).filter((t) => t.state !== 'BLOCKED')
     expect(blockedSummary(calm, lockOwners(calm))).toBeNull()
+  })
+
+  it('머리줄의 JVM 스레드 번호(#20)를 읽는다', () => {
+    expect(parseDump(DUMP).map((t) => t.tid)).toEqual([20, 21, 22, 30, 5])
   })
 
   it('머리줄 cpu= 를 읽고, 없으면 null', () => {
@@ -221,5 +225,51 @@ describe('같은 스택 묶음', () => {
   it('정렬된 순서로 넣으면 묶음도 그 순서를 따른다 (이름 내림 → other 가 먼저, 묶음 안은 exec-3 · 2 · 1)', () => {
     const sorted = groupByStack(sortThreads(threads, { col: 'name', dir: 'desc' }))
     expect(sorted.map((g) => g.threads.map((t) => t.name))).toEqual([['other'], ['idle'], ['exec-3', 'exec-2', 'exec-1']])
+  })
+})
+
+describe('묶음 사실', () => {
+  // 3장 · 3초. #1 같은 자리에서 CPU 를 씀, #2 계속 BLOCKED, #3 같은 자리에서 CPU 를 조금 씀,
+  // #4 장마다 자리가 바뀜, #5 같은 자리에서 WAITING, #6 첫 장에만 있음
+  const head = (tid: number, name: string, cpu: number, word: string) => `"${name}" #${tid} daemon prio=5 cpu=${cpu.toFixed(2)}ms ${word}`
+  const sheet = (k: number) =>
+    [
+      head(1, 'exec-3', 100 + 1800 * k, 'runnable'),
+      '   java.lang.Thread.State: RUNNABLE',
+      '\tat com.shop.order.PriceCalculator.applyDiscounts(PriceCalculator.java:212)',
+      '',
+      head(2, 'exec-7', 5, 'waiting for monitor entry'),
+      '   java.lang.Thread.State: BLOCKED (on object monitor)',
+      '\tat com.shop.order.OrderService.create(OrderService.java:87)',
+      '',
+      head(3, 'exec-12', 40 + k, 'runnable'),
+      '   java.lang.Thread.State: RUNNABLE',
+      '\tat java.net.SocketInputStream.socketRead0(Native Method)',
+      '',
+      head(4, 'exec-1', 10 + 150 * k, 'runnable'),
+      '   java.lang.Thread.State: RUNNABLE',
+      k === 1 ? '\tat com.shop.order.OrderController.get(OrderController.java:33)' : '\tat com.shop.order.OrderRepository.findById(OrderRepository.java:58)',
+      '',
+      head(5, 'pool-1', 2, 'waiting on condition'),
+      '   java.lang.Thread.State: WAITING (parking)',
+      '\tat jdk.internal.misc.Unsafe.park(Native Method)',
+      '',
+      ...(k === 0 ? [head(6, 'short-lived', 900, 'runnable'), '   java.lang.Thread.State: RUNNABLE', '\tat com.shop.Job.run(Job.java:1)', ''] : []),
+    ].join('\n')
+  const sheets = [0, 1, 2].map((k) => ({ threads: parseDump(sheet(k)), takenAtMs: k * 3000 }))
+  const { spanMs, byTid } = batchFacts(sheets)
+
+  it('모든 장에 있는 스레드마다 첫 장 → 마지막 장 CPU 차이 · 구간 대비 비율 · 자리가 그대로인가', () => {
+    expect(spanMs).toBe(6000)
+    expect(byTid.get(1)).toEqual({ cpuMs: 3600, pct: 60, same: true })
+    expect(byTid.get(4)).toEqual({ cpuMs: 300, pct: 5, same: false })
+    expect(byTid.get(5)).toEqual({ cpuMs: 0, pct: 0, same: true })
+    expect(byTid.has(6)).toBe(false)
+  })
+
+  it('구간 CPU · 자리 열로 정렬한다 — 묶음 밖 스레드는 맨 뒤', () => {
+    const last = sheets[2].threads
+    expect(sortThreads(last, { col: 'span', dir: 'desc' }, byTid).map((t) => t.name)).toEqual(['exec-3', 'exec-1', 'exec-12', 'exec-7', 'pool-1'])
+    expect(sortThreads(last, { col: 'place', dir: 'asc' }, byTid).map((t) => t.name)).toEqual(['exec-3', 'exec-7', 'exec-12', 'pool-1', 'exec-1'])
   })
 })

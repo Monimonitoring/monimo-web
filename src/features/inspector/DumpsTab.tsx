@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { ApiError, getThreadDump, listAgents, listThreadDumps, type ThreadDump } from '@/api'
+import { ApiError, getThreadDump, listAgents, listThreadDumps, type ThreadDumpMeta } from '@/api'
 import { useAuth } from '@/auth'
 import {
   Badge,
@@ -24,6 +24,7 @@ import {
 } from '@/design-system'
 import { useServiceName } from '@/stores'
 import {
+  batchFacts,
   blockedSummary,
   groupByStack,
   lockOwners,
@@ -36,6 +37,7 @@ import {
   type DumpSortCol,
   type DumpThread,
   type StackGroup,
+  type BatchFact,
   type ThreadState,
 } from './dumpParse'
 import type { DumpPeriod } from './useInspectorParams'
@@ -47,8 +49,17 @@ const LIMIT = 30
 const threadTone = (s: string): Tone => (s === 'RUNNABLE' ? 'ok' : s === 'BLOCKED' ? 'crit' : s === 'TIMED_WAITING' ? 'warn' : 'muted')
 const stamp = (iso: string) => `${new Date(iso).toLocaleDateString('sv-SE')} ${formatTime(iso).slice(0, 8)}`
 
+/** 묶음 크기 한 줄 — 「3장 · 3초」, 덜 온 묶음은 「3장 중 2장」, 묶음 이전 덤프는 「1장」 */
+function batchLabel(d: Pick<ThreadDumpMeta, 'requested_count' | 'dump_count' | 'interval_ms'>): string {
+  if (d.dump_count < d.requested_count) return `${d.requested_count}장 중 ${d.dump_count}장`
+  return d.dump_count > 1 ? `${d.dump_count}장 · ${d.interval_ms / 1000}초` : '1장'
+}
+
 type Props = {
   dumpId: string | null
+  /** 묶음에서 보는 장 (주소 dview) — 1~5. null 이면 첫 장 */
+  view: string | null
+  onView: (v: string | null) => void
   dumpAgent: string | null
   period: DumpPeriod
   /** 스레드 표 정렬 (주소 dsort). null 이면 덤프 순서 */
@@ -61,8 +72,8 @@ type Props = {
   onRequest: (agent: { agent_uuid: string; agent_key: string }) => void
 }
 
-/** 스레드 덤프 탭 (S05) — 왼쪽 덤프 목록, 오른쪽 고른 덤프의 스레드 표 · 스택 */
-export function DumpsTab({ dumpId, dumpAgent, period, sort, onOpen, onAgent, onPeriod, onSort, onRequest }: Props) {
+/** 스레드 덤프 탭 (S05) — 왼쪽 덤프 묶음 목록, 오른쪽 고른 묶음의 비교 또는 한 장의 스레드 표 · 스택 */
+export function DumpsTab({ dumpId, view, onView, dumpAgent, period, sort, onOpen, onAgent, onPeriod, onSort, onRequest }: Props) {
   const serviceName = useServiceName()
   // from · to 는 쌍으로만 받는다(하나만 보내면 400). 끝을 조회 시각으로 매번 새로 찍어 탭을 연 뒤 뜬 덤프도 다시 받으면 들어온다
   const range = () => {
@@ -81,7 +92,9 @@ export function DumpsTab({ dumpId, dumpAgent, period, sort, onOpen, onAgent, onP
     placeholderData: keepPreviousData,
   })
   const rows = list.data?.pages.flatMap((p) => p.items) ?? []
-  const selected = dumpId ?? rows[0]?.dump_uuid ?? null
+  // 주소의 uuid 는 묶음 uuid 다. 묶음 이전 링크는 한 장 uuid 라 그것도 고른 것으로 본다
+  const selected = dumpId ?? rows[0]?.batch_uuid ?? null
+  const isSelected = (d: ThreadDumpMeta) => d.batch_uuid === selected || d.dump_uuid === selected
 
   return (
     <div className="in-dumps">
@@ -126,17 +139,19 @@ export function DumpsTab({ dumpId, dumpAgent, period, sort, onOpen, onAgent, onP
         ) : (
           <ul className="in-dump-list__items" aria-label="덤프">
             {rows.map((d) => (
-              <li key={d.dump_uuid}>
+              <li key={d.batch_uuid}>
                 <button
                   type="button"
-                  className={d.dump_uuid === selected ? 'in-dump-item is-selected' : 'in-dump-item'}
-                  aria-current={d.dump_uuid === selected ? 'true' : undefined}
-                  onClick={() => onOpen(d.dump_uuid)}
+                  className={isSelected(d) ? 'in-dump-item is-selected' : 'in-dump-item'}
+                  aria-current={isSelected(d) ? 'true' : undefined}
+                  onClick={() => onOpen(d.batch_uuid)}
                 >
                   <span className="in-dump-item__text">
                     <span className="text-mono-12-strong">{stamp(d.requested_at)}</span>
                     <span className="text-mono-11">{d.agent_key}</span>
-                    <span className="text-caption-12 in-muted">{d.requested_by}</span>
+                    <span className="text-caption-12 in-muted">
+                      {d.requested_by} · <span className={d.dump_count < d.requested_count ? 'in-warn' : undefined}>{batchLabel(d)}</span>
+                    </span>
                   </span>
                   <span className="text-section-15 in-mono" title="thread_count">{d.thread_count}</span>
                 </button>
@@ -156,7 +171,7 @@ export function DumpsTab({ dumpId, dumpAgent, period, sort, onOpen, onAgent, onP
 
       <div className="in-dump-main">
         {selected ? (
-          <DumpViewer key={selected} dumpId={selected} agents={agents.data?.items} sort={sort} onSort={onSort} onRequest={onRequest} />
+          <DumpViewer key={selected} dumpId={selected} view={view} onView={onView} agents={agents.data?.items} sort={sort} onSort={onSort} onRequest={onRequest} />
         ) : (
           <Card>
             <p className="in-empty text-body-13" role="status">왼쪽에서 덤프를 고르세요.</p>
@@ -186,17 +201,24 @@ function useCopied() {
 
 type ViewerProps = {
   dumpId: string
+  view: string | null
+  onView: Props['onView']
   agents: { agent_uuid: string; agent_key: string; status: string }[] | undefined
   sort: DumpSort | null
   onSort: Props['onSort']
   onRequest: Props['onRequest']
 }
 
-function DumpViewer({ dumpId, agents, sort, onSort, onRequest }: ViewerProps) {
+function DumpViewer({ dumpId, view, onView, agents, sort, onSort, onRequest }: ViewerProps) {
   const { isAdmin } = useAuth()
   const q = useQuery({ queryKey: ['thread-dump', dumpId], queryFn: ({ signal }) => getThreadDump(dumpId, signal), staleTime: Infinity })
   const { copied, copy } = useCopied()
   const d = q.data
+  // 장 사이 사실 (구간 CPU · 자리). 두 장 이상일 때만
+  const facts = useMemo(
+    () => (d && d.dumps.length > 1 ? batchFacts(d.dumps.map((x) => ({ threads: parseDump(x.dump), takenAtMs: Date.parse(x.taken_at) }))) : null),
+    [d],
+  )
 
   if (!d) {
     const code = q.error instanceof ApiError ? q.error.code : ''
@@ -210,19 +232,22 @@ function DumpViewer({ dumpId, agents, sort, onSort, onRequest }: ViewerProps) {
   }
 
   const agent = agents?.find((a) => a.agent_key === d.agent_key)
+  const sheets = d.dumps.length ? d.dumps : [{ dump_uuid: d.dump_uuid, seq: 1, taken_at: d.requested_at, thread_count: d.thread_count, dump: d.dump }]
+  const sheet = sheets.find((x) => String(x.seq) === view) ?? sheets[0]
+  const views = sheets.map((x) => ({ value: String(x.seq), label: `${x.seq}장 ${formatTime(x.taken_at).slice(0, 8)}` }))
   return (
     <>
       <Card className="in-dump-head">
         <div className="in-dump-head__top">
-          <span className="text-caption-12-medium in-muted">dump_uuid</span>
-          <span className="text-mono-12-strong" title={d.dump_uuid}>
-            {shortId(d.dump_uuid)}
+          <span className="text-caption-12-medium in-muted">batch_uuid</span>
+          <span className="text-mono-12-strong" title={d.batch_uuid}>
+            {shortId(d.batch_uuid)}
           </span>
-          <button type="button" className="in-remove" aria-label="dump_uuid 복사" title="dump_uuid 복사" onClick={() => copy('uuid', d.dump_uuid)}>
+          <button type="button" className="in-remove" aria-label="batch_uuid 복사" title="batch_uuid 복사" onClick={() => copy('uuid', d.batch_uuid)}>
             <IconCopy size={14} />
           </button>
           {copied === 'uuid' ? <span className="text-caption-12 in-ok" role="status">복사됨</span> : null}
-          <span className="text-mono-11 in-muted">GET /thread-dumps/{'{dumpUuid}'}</span>
+          <span className="text-mono-11 in-muted">GET /thread-dumps/{'{uuid}'}</span>
           <span className="in-dump-head__actions">
             {isAdmin ? (
               <Button
@@ -234,7 +259,7 @@ function DumpViewer({ dumpId, agents, sort, onSort, onRequest }: ViewerProps) {
                 다시 요청
               </Button>
             ) : null}
-            <Button onClick={() => copy('all', d.dump)}>{copied === 'all' ? '복사됨' : '전체 텍스트 복사'}</Button>
+            <Button onClick={() => copy('all', sheet.dump)}>{copied === 'all' ? '복사됨' : sheets.length > 1 ? '이 장 텍스트 복사' : '전체 텍스트 복사'}</Button>
           </span>
         </div>
         <dl className="in-head__fields">
@@ -244,7 +269,8 @@ function DumpViewer({ dumpId, agents, sort, onSort, onRequest }: ViewerProps) {
               ['service_name', d.service_name],
               ['requested_by', d.requested_by],
               ['requested_at', stamp(d.requested_at)],
-              ['thread_count', String(d.thread_count)],
+              ['묶음', batchLabel(d)],
+              ['thread_count', String(sheet.thread_count)],
             ] as const
           ).map(([k, v]) => (
             <div key={k}>
@@ -253,13 +279,28 @@ function DumpViewer({ dumpId, agents, sort, onSort, onRequest }: ViewerProps) {
             </div>
           ))}
         </dl>
+        {views.length > 1 ? (
+          views.length <= 5 ? (
+            <Segmented aria-label="묶음에서 볼 장" value={String(sheet.seq)} onChange={onView} options={views} />
+          ) : (
+            <Select aria-label="묶음에서 볼 장" value={String(sheet.seq)} onChange={(e) => onView(e.target.value)}>
+              {views.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </Select>
+          )
+        ) : null}
       </Card>
-      <Threads dump={d} sort={sort} onSort={onSort} />
+      <Threads key={sheet.seq} dump={sheet} facts={facts} sort={sort} onSort={onSort} />
     </>
   )
 }
 
-function Threads({ dump, sort, onSort }: { dump: ThreadDump; sort: DumpSort | null; onSort: Props['onSort'] }) {
+type Facts = { spanMs: number; byTid: Map<number, BatchFact> }
+
+function Threads({ dump, facts, sort, onSort }: { dump: { dump: string }; facts: Facts | null; sort: DumpSort | null; onSort: Props['onSort'] }) {
   const threads = useMemo(() => parseDump(dump.dump), [dump.dump])
   const deadlocks = useMemo(() => parseDeadlocks(dump.dump), [dump.dump])
   const owners = useMemo(() => lockOwners(threads), [threads])
@@ -270,13 +311,14 @@ function Threads({ dump, sort, onSort }: { dump: ThreadDump; sort: DumpSort | nu
   const [state, setState] = useState<ThreadState | ''>('')
   const [blockedOnly, setBlockedOnly] = useState(false)
   // 덤프를 열 때 표 맨 위 스레드를 고른 것으로 시작한다 — 스택 칸이 비지 않게. 그 뒤 정렬 · 필터를 바꿔도 사람이 다시 고르기 전엔 그대로
-  const [picked, setPicked] = useState<number | null>(() => sortThreads(threads, sort)[0]?.id ?? null)
+  const [picked, setPicked] = useState<number | null>(() => sortThreads(threads, sort, facts?.byTid)[0]?.id ?? null)
   // 펼친 묶음 (StackGroup.key)
   const [open, setOpen] = useState<Set<string>>(() => new Set())
 
   const n = needle.trim().toLowerCase()
   const filtered = threads.filter((t) => (!n || t.name.toLowerCase().includes(n)) && (!state || t.state === state) && (!blockedOnly || t.state === 'BLOCKED'))
-  const groups = groupByStack(sortThreads(filtered, sort))
+  const groups = groupByStack(sortThreads(filtered, sort, facts?.byTid))
+  const factOf = (t: DumpThread) => (facts && t.tid !== null ? facts.byTid.get(t.tid) : undefined)
   const current = threads.find((t) => t.id === picked) ?? null
 
   const toggle = (key: string) =>
@@ -328,6 +370,7 @@ function Threads({ dump, sort, onSort }: { dump: ThreadDump; sort: DumpSort | nu
           </span>
           <span className="text-caption-12 in-muted in-threads__count">
             {threads.length}개 중 {filtered.length}개 표시
+            {facts ? ` · 구간 CPU · 자리는 첫 장 → 마지막 장 ${(facts.spanMs / 1000).toFixed(1)}초를 견준 값` : ''}
           </span>
         </div>
         {filtered.length === 0 ? (
@@ -349,6 +392,16 @@ function Threads({ dump, sort, onSort }: { dump: ThreadDump; sort: DumpSort | nu
                   <SortTh col="cpu" natural="desc" align="right" sort={sort} onSort={onSort}>
                     CPU 시간
                   </SortTh>
+                  {facts ? (
+                    <>
+                      <SortTh col="span" natural="desc" align="right" sort={sort} onSort={onSort}>
+                        구간 CPU
+                      </SortTh>
+                      <SortTh col="place" natural="asc" sort={sort} onSort={onSort}>
+                        자리
+                      </SortTh>
+                    </>
+                  ) : null}
                   <SortTh col="depth" natural="desc" align="right" sort={sort} onSort={onSort}>
                     스택 깊이
                   </SortTh>
@@ -357,9 +410,9 @@ function Threads({ dump, sort, onSort }: { dump: ThreadDump; sort: DumpSort | nu
               <TableBody>
                 {groups.map((g) =>
                   g.threads.length === 1 ? (
-                    <ThreadRow key={g.threads[0].id} t={g.threads[0]} owners={owners} picked={picked} onPick={setPicked} />
+                    <ThreadRow key={g.threads[0].id} t={g.threads[0]} owners={owners} picked={picked} onPick={setPicked} fact={facts ? factOf : null} />
                   ) : (
-                    <GroupRows key={g.key} group={g} open={open.has(g.key)} owners={owners} picked={picked} onPick={setPicked} onToggle={() => toggle(g.key)} />
+                    <GroupRows key={g.key} group={g} open={open.has(g.key)} owners={owners} picked={picked} onPick={setPicked} onToggle={() => toggle(g.key)} fact={facts ? factOf : null} />
                   ),
                 )}
               </TableBody>
@@ -426,9 +479,24 @@ function SortTh({
   )
 }
 
-type RowProps = { t: DumpThread; owners: Map<string, string>; picked: number | null; onPick: (id: number) => void; member?: boolean }
+/** 묶음일 때만 넘긴다. 장 사이 사실이 없는 스레드(어느 장에 없음)는 undefined */
+type FactOf = ((t: DumpThread) => BatchFact | undefined) | null
 
-function ThreadRow({ t, owners, picked, onPick, member }: RowProps) {
+/** 구간 CPU · 자리 두 칸. fact 가 null 이면(한 장) 칸을 그리지 않는다 */
+function FactCells({ t, fact }: { t: DumpThread; fact: FactOf }) {
+  if (!fact) return null
+  const f = fact(t)
+  return (
+    <>
+      <TableCell type="number">{f?.cpuMs == null ? '—' : `${f.cpuMs.toFixed(0)} ms · ${(f.pct ?? 0).toFixed(0)}%`}</TableCell>
+      <TableCell>{f ? <span className="text-caption-12">{f.same ? '그대로' : '바뀜'}</span> : <span className="text-caption-12 in-muted">—</span>}</TableCell>
+    </>
+  )
+}
+
+type RowProps = { t: DumpThread; owners: Map<string, string>; picked: number | null; onPick: (id: number) => void; fact: FactOf; member?: boolean }
+
+function ThreadRow({ t, owners, picked, onPick, fact, member }: RowProps) {
   return (
     <TableRow className={member ? 'in-thread-row--member' : undefined} onClick={() => onPick(t.id)} selected={t.id === picked} aria-label={`${t.name} 스택 보기`}>
       <TableCell type="mono">{t.name}</TableCell>
@@ -439,13 +507,14 @@ function ThreadRow({ t, owners, picked, onPick, member }: RowProps) {
         <LockCell t={t} owners={owners} />
       </TableCell>
       <TableCell type="number">{t.cpuMs === null ? '—' : `${t.cpuMs.toFixed(1)} ms`}</TableCell>
+      <FactCells t={t} fact={fact} />
       <TableCell type="number">{t.depth}</TableCell>
     </TableRow>
   )
 }
 
 /** 같은 스택 묶음 — 접혀 있으면 대표 스레드 한 줄에 「외 N」, 누르면 전부 펼친다. 고른 스레드가 안에 있으면 접힌 줄을 표시한다 */
-function GroupRows({ group, open, owners, picked, onPick, onToggle }: { group: StackGroup; open: boolean; owners: Map<string, string>; picked: number | null; onPick: (id: number) => void; onToggle: () => void }) {
+function GroupRows({ group, open, owners, picked, onPick, onToggle, fact }: { group: StackGroup; open: boolean; owners: Map<string, string>; picked: number | null; onPick: (id: number) => void; onToggle: () => void; fact: FactOf }) {
   const head = group.threads[0]
   const holds = picked !== null && group.threads.some((t) => t.id === picked)
   return (
@@ -469,9 +538,10 @@ function GroupRows({ group, open, owners, picked, onPick, onToggle }: { group: S
           <span className="text-caption-12 in-muted">같은 스택 {group.threads.length}개</span>
         </TableCell>
         <TableCell type="number">{head.cpuMs === null ? '—' : `${head.cpuMs.toFixed(1)} ms`}</TableCell>
+        <FactCells t={head} fact={fact} />
         <TableCell type="number">{head.depth}</TableCell>
       </TableRow>
-      {open ? group.threads.map((t) => <ThreadRow key={t.id} t={t} owners={owners} picked={picked} onPick={onPick} member />) : null}
+      {open ? group.threads.map((t) => <ThreadRow key={t.id} t={t} owners={owners} picked={picked} onPick={onPick} fact={fact} member />) : null}
     </>
   )
 }
