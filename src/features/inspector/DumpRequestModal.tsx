@@ -2,19 +2,17 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ApiError, requestThreadDump } from '@/api'
 import { useAuth } from '@/auth'
-import { Banner, Button, formatTime, IconCheck, Modal, Select } from '@/design-system'
-
-const TIMEOUTS = [5000, 10000, 30000]
+import { Banner, Button, formatTime, IconCheck, Modal } from '@/design-system'
 
 type Props = {
   /** 덤프를 뜰 파드. null 이면 닫힘 */
   agent: { agent_uuid: string; agent_key: string } | null
   onClose: () => void
-  /** 덤프가 돌아오면 그 uuid 로 부른다 (덤프 탭에서 연다) */
-  onDone: (dumpUuid: string) => void
+  /** 묶음이 돌아오면 그 batch_uuid 로 부른다 (덤프 탭에서 연다) */
+  onDone: (batchUuid: string) => void
 }
 
-/** 스레드 덤프 요청 모달 (S04b) — timeout 고르기 · 3단계 진행 · 503 안내 */
+/** 스레드 덤프 요청 모달 (S04b) — 묶음(3장 · 3초) 안내 · 3단계 진행 · 실패 안내. 장 수 · 간격은 고르지 않는다(서버 기본값) */
 export function DumpRequestModal({ agent, ...rest }: Props) {
   return agent ? <Body key={agent.agent_uuid} agent={agent} {...rest} /> : null
 }
@@ -24,7 +22,9 @@ type Step = 'idle' | 'active' | 'done' | 'failed'
 function failText(e: unknown): string {
   if (!(e instanceof ApiError)) return '요청이 실패했습니다.'
   if (e.code === 'AGENT_NOT_REACHABLE') return '이 파드를 든 Collector 가 없습니다 — 파드가 내려갔거나 신호가 끊겼습니다.'
-  if (e.code === 'THREAD_DUMP_TIMEOUT') return '시간 안에 덤프가 돌아오지 않았습니다 — timeout_ms 를 늘려 다시 요청해 보세요.'
+  if (e.code === 'THREAD_DUMP_TIMEOUT') return '시간 안에 덤프가 돌아오지 않았습니다 — 파드가 응답하지 못했습니다.'
+  if (e.code === 'THREAD_DUMP_IN_PROGRESS') return '이 파드는 덤프를 뜨는 중입니다 — 끝나면 덤프 목록에 생깁니다.'
+  if (e.code === 'THREAD_DUMP_INVALID') return '덤프 결과를 읽지 못했습니다 — 파드의 Extension 버전이 맞지 않을 수 있습니다.'
   if (e.code === 'FORBIDDEN') return '관리자(ADMIN)만 덤프를 요청할 수 있습니다.'
   return e.message
 }
@@ -33,7 +33,6 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
   const { user } = useAuth()
   const qc = useQueryClient()
   const id = useId()
-  const [timeout, setTimeoutMs] = useState(10000)
   const [sentAt, setSentAt] = useState<string | null>(null)
   // 직전 실패 — 다시 요청해도 무엇이 실패했는지 남겨 둔다
   const [lastFail, setLastFail] = useState<{ code: string; text: string; at: string } | null>(null)
@@ -42,13 +41,13 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
   useEffect(() => () => abort.current?.abort(), [])
 
   const req = useMutation({
-    mutationFn: (ms: number) => {
+    mutationFn: () => {
       abort.current = new AbortController()
-      return requestThreadDump(agent.agent_uuid, ms, abort.current.signal)
+      return requestThreadDump(agent.agent_uuid, abort.current.signal)
     },
     onSuccess: (d) => {
       void qc.invalidateQueries({ queryKey: ['thread-dumps'] })
-      onDone(d.dump_uuid)
+      onDone(d.batch_uuid)
     },
     onError: (e) => {
       if (e instanceof DOMException && e.name === 'AbortError') return
@@ -58,7 +57,7 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
 
   const submit = () => {
     setSentAt(new Date().toISOString())
-    req.mutate(timeout)
+    req.mutate()
   }
 
   // 요청은 한 번의 동기 호출이라 가운데 단계를 서버가 알려 주지 않는다. 보낸 뒤 답을 기다리는 동안을 ② · ③ 으로 보여 준다
@@ -87,19 +86,9 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
       }
     >
       <div className="in-dump-form">
-        <div className="in-dump-form__timeout">
-          <label htmlFor={`${id}-timeout`} className="text-body-13">
-            timeout_ms
-          </label>
-          <Select id={`${id}-timeout`} value={timeout} disabled={req.isPending} onChange={(e) => setTimeoutMs(Number(e.target.value))}>
-            {TIMEOUTS.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </Select>
-          <span className="text-caption-12 in-muted">이 시간 안에 답이 없으면 요청을 접습니다</span>
-        </div>
+        <p id={`${id}-batch`} className="text-body-13">
+          덤프 <strong>3장</strong>을 <strong>3초 간격</strong>으로 떠서 장끼리 견줍니다. 약 7초 걸리고, 장마다 대상 JVM 이 잠깐 멈춥니다(부하 중 약 0.2초).
+        </p>
 
         <ol className="in-steps" aria-label="진행 단계">
           <StepItem n={1} state={s1} title="API server 접수" desc={sentAt ? `${formatTime(sentAt).slice(0, 8)} · 요청자 ${user?.email ?? ''}` : '요청을 누르면 시작합니다'} />
@@ -109,7 +98,7 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
             title="Collector 팬아웃 중"
             desc="POST /internal/thread-dump · MONIMO_COLLECTOR_URLS 의 Collector 전부에 동시 질의 (Collector 는 어느 파드가 어디 붙었는지 모른다)"
           />
-          <StepItem n={3} state={s3} title="Extension 덤프 회수" desc="파드의 폴링을 쥔 Collector 한 대만 200 으로 덤프를 되돌린다 · 전부 503 이면 1회 재시도" />
+          <StepItem n={3} state={s3} title="Extension 묶음 회수" desc="파드의 폴링을 쥔 Collector 한 대가 3장을 받아 200 으로 되돌린다 · 전부 503 이면 1회 재시도" />
         </ol>
 
         <p className="text-caption-12 in-muted">200 이 한 대도 없으면 503 AGENT_NOT_REACHABLE, 한 대라도 시간 초과면 503 THREAD_DUMP_TIMEOUT</p>

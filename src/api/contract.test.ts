@@ -249,22 +249,25 @@ describe('Inspector · 스레드 덤프', () => {
     expect(missing(names[0], ['metric_name', 'attribute_keys'])).toEqual([])
   })
 
-  it('스레드 덤프 요청 · 목록 · 본문', async () => {
+  const BATCH = ['batch_uuid', 'dump_uuid', 'agent_key', 'service_name', 'requested_by', 'requested_at', 'requested_count', 'interval_ms', 'dump_count', 'thread_count']
+
+  it('스레드 덤프 묶음 요청 · 목록 · 본문', async () => {
     const a = (await listAgents({ serviceName: SERVICE })).items.find((x) => x.agent_key.endsWith('x2k8q'))!
-    const d = await requestThreadDump(a.agent_uuid, 10_000)
-    expect(missing(d, ['dump_uuid', 'agent_uuid', 'agent_key', 'service_name', 'requested_by', 'requested_at', 'thread_count', 'dump'])).toEqual([])
+    const d = await requestThreadDump(a.agent_uuid)
+    expect(missing(d, [...BATCH, 'agent_uuid', 'dump', 'dumps'])).toEqual([])
+    expect(missing(d.dumps[0], ['dump_uuid', 'seq', 'taken_at', 'thread_count', 'dump'])).toEqual([])
     const page = await listThreadDumps({ serviceName: SERVICE, from, to: new Date().toISOString() })
-    expect(page.items.some((x) => x.dump_uuid === d.dump_uuid)).toBe(true)
+    expect(page.items.some((x) => x.batch_uuid === d.batch_uuid)).toBe(true)
     // from · to 는 쌍으로만 (backend ThreadDumpController)
     await expectApiError(listThreadDumps({ serviceName: SERVICE, from }), 400, 'INVALID_REQUEST')
-    expect(missing(page.items[0], ['dump_uuid', 'agent_key', 'service_name', 'requested_by', 'requested_at', 'thread_count'])).toEqual([])
-    expect(missing(await getThreadDump(d.dump_uuid), ['dump_uuid', 'agent_key', 'service_name', 'requested_by', 'requested_at', 'thread_count', 'dump'])).toEqual([])
+    expect(missing(page.items[0], BATCH)).toEqual([])
+    expect(missing(await getThreadDump(d.batch_uuid), [...BATCH, 'dumps'])).toEqual([])
   })
 
   it('끊긴 파드는 503 AGENT_NOT_REACHABLE, 느린 파드는 503 THREAD_DUMP_TIMEOUT', async () => {
     const agents = (await listAgents({ serviceName: SERVICE })).items
-    await expectApiError(requestThreadDump(agents.find((x) => x.status === 'DOWN')!.agent_uuid, 1000), 503, 'AGENT_NOT_REACHABLE')
-    await expectApiError(requestThreadDump(agents.find((x) => x.agent_key.endsWith('z9k1w'))!.agent_uuid, 1000), 503, 'THREAD_DUMP_TIMEOUT')
+    await expectApiError(requestThreadDump(agents.find((x) => x.status === 'DOWN')!.agent_uuid), 503, 'AGENT_NOT_REACHABLE')
+    await expectApiError(requestThreadDump(agents.find((x) => x.agent_key.endsWith('z9k1w'))!.agent_uuid), 503, 'THREAD_DUMP_TIMEOUT')
   })
 })
 
