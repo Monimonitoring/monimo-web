@@ -262,6 +262,8 @@ describe('Inspector · 스레드 덤프', () => {
     await expectApiError(listThreadDumps({ serviceName: SERVICE, from }), 400, 'INVALID_REQUEST')
     expect(missing(page.items[0], BATCH)).toEqual([])
     expect(missing(await getThreadDump(d.batch_uuid), [...BATCH, 'dumps'])).toEqual([])
+    // 같은 파드는 60초에 한 번 (backend #330)
+    await expectApiError(requestThreadDump(a.agent_uuid), 429, 'TOO_MANY_REQUESTS')
   })
 
   it('끊긴 파드는 503 AGENT_NOT_REACHABLE, 느린 파드는 503 THREAD_DUMP_TIMEOUT', async () => {
