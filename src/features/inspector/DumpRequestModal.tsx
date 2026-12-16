@@ -12,7 +12,7 @@ type Props = {
   onDone: (batchUuid: string) => void
 }
 
-/** 스레드 덤프 요청 모달 (S04b) — 묶음(3장 · 3초) 안내 · 3단계 진행 · 실패 안내. 장 수 · 간격은 고르지 않는다(서버 기본값) */
+/** 스레드 덤프 요청 모달 (S04b) — 묶음(3장 · 3초) 안내 · 3단계 진행 · 기다린 시간 · 실패 안내. 장 수 · 간격은 고르지 않는다(서버 기본값) */
 export function DumpRequestModal({ agent, ...rest }: Props) {
   return agent ? <Body key={agent.agent_uuid} agent={agent} {...rest} /> : null
 }
@@ -25,6 +25,8 @@ function failText(e: unknown): string {
   if (e.code === 'THREAD_DUMP_TIMEOUT') return '시간 안에 덤프가 돌아오지 않았습니다 — 파드가 응답하지 못했습니다.'
   if (e.code === 'THREAD_DUMP_IN_PROGRESS') return '이 파드는 덤프를 뜨는 중입니다 — 끝나면 덤프 목록에 생깁니다.'
   if (e.code === 'THREAD_DUMP_INVALID') return '덤프 결과를 읽지 못했습니다 — 파드의 Extension 버전이 맞지 않을 수 있습니다.'
+  // 몇 초 뒤에 다시인지는 서버 문구에 있다
+  if (e.code === 'TOO_MANY_REQUESTS') return e.message
   if (e.code === 'FORBIDDEN') return '관리자(ADMIN)만 덤프를 요청할 수 있습니다.'
   return e.message
 }
@@ -54,6 +56,9 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
       setLastFail({ code: e instanceof ApiError ? `${e.status} ${e.code}` : '', text: failText(e), at: new Date().toISOString() })
     },
   })
+
+  // 요청은 한 번의 동기 호출이라 서버가 중간 진행을 알려 주지 않는다. 멈춘 게 아니라는 것만 보여 준다
+  const waited = useElapsedSec(req.isPending ? sentAt : null)
 
   const submit = () => {
     setSentAt(new Date().toISOString())
@@ -87,7 +92,7 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
     >
       <div className="in-dump-form">
         <p id={`${id}-batch`} className="text-body-13">
-          덤프 <strong>3장</strong>을 <strong>3초 간격</strong>으로 떠서 장끼리 견줍니다. 약 7초 걸리고, 장마다 대상 JVM 이 잠깐 멈춥니다(부하 중 약 0.2초).
+          덤프 <strong>3장</strong>을 <strong>3초 간격</strong>으로 떠서 장끼리 견줍니다. 장마다 대상 JVM 이 잠깐 멈춥니다.
         </p>
 
         <ol className="in-steps" aria-label="진행 단계">
@@ -101,7 +106,15 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
           <StepItem n={3} state={s3} title="Extension 묶음 회수" desc="파드의 폴링을 쥔 Collector 한 대가 3장을 받아 200 으로 되돌린다 · 전부 503 이면 1회 재시도" />
         </ol>
 
-        <p className="text-caption-12 in-muted">200 이 한 대도 없으면 503 AGENT_NOT_REACHABLE, 한 대라도 시간 초과면 503 THREAD_DUMP_TIMEOUT</p>
+        {req.isPending ? (
+          <p className="text-body-13">
+            <strong>{waited}초</strong>째 기다리는 중 · 파드가 바쁘면 더 오래 걸릴 수 있습니다
+          </p>
+        ) : null}
+
+        <p className="text-caption-12 in-muted">
+          200 이 한 대도 없으면 503 AGENT_NOT_REACHABLE, 한 대라도 시간 초과면 503 THREAD_DUMP_TIMEOUT, 같은 파드는 60초에 한 번(429 TOO_MANY_REQUESTS)
+        </p>
 
         {lastFail ? (
           <Banner tone="crit">
@@ -111,6 +124,17 @@ function Body({ agent, onClose, onDone }: Props & { agent: NonNullable<Props['ag
       </div>
     </Modal>
   )
+}
+
+/** from(ISO) 부터 흐른 초. 1초마다 다시 그린다. from 이 null 이면 0 */
+function useElapsedSec(from: string | null): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!from) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [from])
+  return from ? Math.max(0, Math.floor((now - Date.parse(from)) / 1000)) : 0
 }
 
 const STATE_TEXT: Record<Step, string> = { idle: '대기', active: '진행 중', done: '완료', failed: '실패' }

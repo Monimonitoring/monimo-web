@@ -54,7 +54,8 @@ export function getThreadDump(uuid: string, signal?: AbortSignal): Promise<Threa
 /**
  * 지금 이 파드의 덤프 묶음을 뜬다. 장 수 · 간격은 서버 기본값(3장 · 3초)을 쓴다.
  * 그 파드를 든 Collector 가 없으면 503 AGENT_NOT_REACHABLE, 시간 안에 안 오면 503 THREAD_DUMP_TIMEOUT,
- * 같은 파드의 묶음이 도는 중이면 409 THREAD_DUMP_IN_PROGRESS
+ * 같은 파드의 묶음이 도는 중이면 409 THREAD_DUMP_IN_PROGRESS,
+ * 같은 파드에 60초 안의 덤프(사람 · 자동)가 있으면 429 TOO_MANY_REQUESTS — 몇 초 뒤에 다시인지는 message 에
  */
 export function requestThreadDump(agentUuid: string, signal?: AbortSignal): Promise<ThreadDump> {
   return api.post(`/agents/${encodeURIComponent(agentUuid)}/thread-dumps`, {}, { signal })

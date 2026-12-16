@@ -3,7 +3,7 @@
 // 비교 탭이 같은 스레드를 잇고 CPU 차이를 볼 수 있게. 일부 묶음에는 BLOCKED 스레드 여럿이 락 하나(StockLock)를 기다리고
 // 그 락을 exec-12 가 쥔 장면, 같은 자리에서 CPU 를 태우는 스레드(exec-3)를 넣는다. 요청 중인 스레드는 장마다 다른 프레임에 있다.
 // 요청: 끊긴 파드(DOWN · UNKNOWN)는 503 AGENT_NOT_REACHABLE, 느린 파드(z9k1w)는 503 THREAD_DUMP_TIMEOUT,
-// 같은 파드의 묶음이 도는 중이면 409 THREAD_DUMP_IN_PROGRESS
+// 같은 파드의 묶음이 도는 중이면 409 THREAD_DUMP_IN_PROGRESS, 같은 파드에 60초 안의 덤프가 있으면 429 TOO_MANY_REQUESTS (backend #330)
 import { http } from 'msw'
 import { API_BASE } from '../client'
 import type { ThreadDump, ThreadDumpItem, ThreadDumpMeta } from '../threadDumps'
@@ -190,6 +190,8 @@ function all(): ThreadDump[] {
 }
 
 const toMeta = ({ dump: _d, dumps: _ds, agent_uuid: _a, ...meta }: ThreadDump): ThreadDumpMeta => meta
+const MANUAL_COOLDOWN_MS = 60_000
+
 const wait = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     const t = setTimeout(resolve, ms)
@@ -240,6 +242,12 @@ export const threadDumpsHandlers = [
     const a = AGENTS.find((x) => x.agent_uuid === params.uuid)
     if (!a) return fail(404, 'NOT_FOUND', '파드를 찾을 수 없습니다.')
     if (inFlight.has(a.agent_uuid)) return fail(409, 'THREAD_DUMP_IN_PROGRESS', '이 파드는 스레드 덤프를 뜨는 중입니다.')
+    // 수동 쿨다운 — 그 파드의 모든 덤프(자동 포함)를 센다
+    const last = Math.max(0, ...all().filter((d) => d.agent_key === a.agent_key).map((d) => Date.parse(d.requested_at)))
+    const waitSec = Math.ceil((last + MANUAL_COOLDOWN_MS - Date.now()) / 1000)
+    if (waitSec > 0) {
+      return fail(429, 'TOO_MANY_REQUESTS', `같은 파드는 60초에 한 번만 덤프를 뜰 수 있습니다. ${waitSec}초 뒤에 다시 요청하세요 — 직전 덤프는 덤프 목록에 있습니다.`)
+    }
     inFlight.add(a.agent_uuid)
     try {
       const slow = a.agent_key.endsWith('z9k1w')
